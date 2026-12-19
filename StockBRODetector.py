@@ -1,3 +1,4 @@
+
 import os
 
 import pandas as pd
@@ -8,21 +9,33 @@ from openpyxl import load_workbook
 # -----------------------------
 # SETTINGS
 # -----------------------------
-INPUT_FILE = os.path.join(os.environ["OneDrive"], "Positional_Trade.xlsx")
+
+INPUT_FILE = os.path.join(
+    os.environ["OneDrive"],
+    "Positional_Trade.xlsx"
+)
+
 SHEET_NAME = "WeeklyBreakout"
 EXECUTION_SHEET_NAME = "Execution"
 
 EMA_PERIOD = 10
 
 
+# -----------------------------
+# CHECK STOCK
+# -----------------------------
+
 def check_stock(stock, bro_level):
     """
-    Print every stock's latest close price.
-    If Close is below both BRO and daily EMA,
-    return True so the stock can be moved to Execution.
+    Move stock only when BOTH conditions are satisfied
+    for TWO consecutive trading days.
+
+    1. Close < BRO LEVEL
+    2. Close < Daily 10 EMA
     """
 
     try:
+
         data = yf.download(
             stock,
             period="3mo",
@@ -30,51 +43,120 @@ def check_stock(stock, bro_level):
             auto_adjust=False,
             progress=False,
         )
-    except Exception:
+
+    except Exception as e:
+
+        print(f"Download error | {stock} | {e}")
+
         return False
 
-    if data.empty or len(data) < EMA_PERIOD:
+    if data.empty:
         return False
 
-    # yfinance may return a MultiIndex column structure,
-    # even for one ticker.
+    # Handle yfinance MultiIndex columns.
     close_series = data["Close"]
 
     if isinstance(close_series, pd.DataFrame):
         close_series = close_series.iloc[:, 0]
 
-    close_price = float(close_series.iloc[-1])
+    close_series = pd.to_numeric(
+        close_series,
+        errors="coerce"
+    ).dropna()
 
-    daily_ema = float(
-        close_series.ewm(
-            span=EMA_PERIOD,
-            adjust=False
-        ).mean().iloc[-1]
+    if len(close_series) < EMA_PERIOD + 1:
+        return False
+
+    # -----------------------------
+    # CALCULATE DAILY EMA 10
+    # -----------------------------
+
+    ema_series = close_series.ewm(
+        span=EMA_PERIOD,
+        adjust=False
+    ).mean()
+
+    # -----------------------------
+    # GET LATEST TWO DAYS
+    # -----------------------------
+
+    yesterday_close = float(
+        close_series.iloc[-2]
+    )
+
+    today_close = float(
+        close_series.iloc[-1]
+    )
+
+    yesterday_ema = float(
+        ema_series.iloc[-2]
+    )
+
+    today_ema = float(
+        ema_series.iloc[-1]
     )
 
     # -----------------------------
-    # PRINT EVERY STOCK
+    # PRINT LATEST STOCK PRICE
     # -----------------------------
+
     print(
-        f"{stock} | Close: {close_price:.2f}"
+    f"{stock} | Close: {today_close:.2f} | "
+    f"10 EMA: {today_ema:.2f}"
     )
 
     # -----------------------------
-    # EXISTING CONDITION
+    # YESTERDAY CONDITIONS
     # -----------------------------
-    if close_price < bro_level and close_price < daily_ema:
+
+    yesterday_below_bro = (
+        yesterday_close < bro_level
+    )
+
+    yesterday_below_ema = (
+        yesterday_close < yesterday_ema
+    )
+
+    # -----------------------------
+    # TODAY CONDITIONS
+    # -----------------------------
+
+    today_below_bro = (
+        today_close < bro_level
+    )
+
+    today_below_ema = (
+        today_close < today_ema
+    )
+
+    # -----------------------------
+    # TWO CONSECUTIVE DAY CHECK
+    # -----------------------------
+
+    if (
+        yesterday_below_bro
+        and yesterday_below_ema
+        and today_below_bro
+        and today_below_ema
+    ):
 
         print(
-            f"✅ SIGNAL | {stock} | "
-            f"Close: {close_price:.2f} | "
-            f"BRO: {bro_level:.2f} | "
-            f"{EMA_PERIOD}-day EMA: {daily_ema:.2f}"
+            f"\n✅ TWO-DAY SIGNAL | {stock}\n"
+            f"Yesterday Close: {yesterday_close:.2f} | "
+            f"Yesterday EMA: {yesterday_ema:.2f}\n"
+            f"Today Close: {today_close:.2f} | "
+            f"Today EMA: {today_ema:.2f} | "
+            f"BRO: {bro_level:.2f}"
         )
 
         return True
 
     return False
 
+
+# -----------------------------
+# MOVE TO EXECUTION
+# -----------------------------
 
 def move_to_execution(rows_to_move):
     """
@@ -88,25 +170,33 @@ def move_to_execution(rows_to_move):
         return
 
     try:
+
         workbook = load_workbook(INPUT_FILE)
 
         if EXECUTION_SHEET_NAME not in workbook.sheetnames:
+
             print(
                 f"❌ ERROR: '{EXECUTION_SHEET_NAME}' sheet not found."
             )
+
             workbook.close()
+
             return
 
         weekly_sheet = workbook[SHEET_NAME]
+
         execution_sheet = workbook[EXECUTION_SHEET_NAME]
 
         # -----------------------------
         # FIND HEADERS
         # -----------------------------
+
         weekly_headers = {}
 
         for cell in weekly_sheet[1]:
+
             if cell.value is not None:
+
                 weekly_headers[
                     str(cell.value).strip().upper()
                 ] = cell.column
@@ -114,56 +204,87 @@ def move_to_execution(rows_to_move):
         execution_headers = {}
 
         for cell in execution_sheet[1]:
+
             if cell.value is not None:
+
                 execution_headers[
                     str(cell.value).strip().upper()
                 ] = cell.column
 
         if "STOCK" not in weekly_headers:
-            print("❌ 'Stock' column not found in WeeklyBreakout.")
+
+            print(
+                "❌ 'Stock' column not found in WeeklyBreakout."
+            )
+
             workbook.close()
+
             return
 
         if "BRO LEVEL" not in weekly_headers:
-            print("❌ 'BRO LEVEL' column not found in WeeklyBreakout.")
+
+            print(
+                "❌ 'BRO LEVEL' column not found in WeeklyBreakout."
+            )
+
             workbook.close()
+
             return
 
         if "STOCK" not in execution_headers:
-            print("❌ 'Stock' column not found in Execution.")
+
+            print(
+                "❌ 'Stock' column not found in Execution."
+            )
+
             workbook.close()
+
             return
 
         if "BRO LEVEL" not in execution_headers:
-            print("❌ 'BRO LEVEL' column not found in Execution.")
+
+            print(
+                "❌ 'BRO LEVEL' column not found in Execution."
+            )
+
             workbook.close()
+
             return
 
         weekly_stock_col = weekly_headers["STOCK"]
+
         weekly_bro_col = weekly_headers["BRO LEVEL"]
 
         execution_stock_col = execution_headers["STOCK"]
+
         execution_bro_col = execution_headers["BRO LEVEL"]
 
         # -----------------------------
         # FIND EXISTING EXECUTION STOCKS
         # -----------------------------
+
         existing_stocks = set()
 
         for row in execution_sheet.iter_rows(
             min_row=2,
             values_only=True
         ):
+
             value = row[execution_stock_col - 1]
 
             if value is not None:
+
                 existing_stocks.add(
-                    str(value).strip().upper().replace(".NS", "")
+                    str(value)
+                    .strip()
+                    .upper()
+                    .replace(".NS", "")
                 )
 
         # -----------------------------
         # PROCESS ROWS FROM BOTTOM
         # -----------------------------
+
         rows_to_delete = []
 
         for row_number, stock, bro_level in rows_to_move:
@@ -175,19 +296,22 @@ def move_to_execution(rows_to_move):
                 .replace(".NS", "")
             )
 
-            # Avoid duplicate stock in Execution
+            # Avoid duplicate stock in Execution.
             if clean_stock in existing_stocks:
+
                 print(
                     f"⚠️ {clean_stock} already exists in Execution. "
                     f"Removing from WeeklyBreakout."
                 )
 
                 rows_to_delete.append(row_number)
+
                 continue
 
             # -----------------------------
             # ADD TO EXECUTION
             # -----------------------------
+
             new_row = execution_sheet.max_row + 1
 
             execution_sheet.cell(
@@ -214,27 +338,38 @@ def move_to_execution(rows_to_move):
         # -----------------------------
         # DELETE FROM WEEKLYBREAKOUT
         # -----------------------------
+
         for row_number in sorted(
             rows_to_delete,
             reverse=True
         ):
+
             weekly_sheet.delete_rows(row_number)
 
         workbook.save(INPUT_FILE)
+
         workbook.close()
 
         print(
-            f"📋 {len(rows_to_delete)} stock(s) moved to Execution."
+            f"\n📋 {len(rows_to_delete)} stock(s) "
+            f"moved to Execution."
         )
 
     except Exception as e:
+
         print(
             f"❌ Error updating Excel: {e}"
         )
 
 
+# -----------------------------
+# RUN FROM EXCEL
+# -----------------------------
+
 def run_from_excel():
-    """Read WeeklyBreakout and check every listed NSE stock."""
+    """
+    Read WeeklyBreakout and check every listed NSE stock.
+    """
 
     df = pd.read_excel(
         INPUT_FILE,
@@ -265,6 +400,7 @@ def run_from_excel():
         # -----------------------------
         # CHECK STOCK
         # -----------------------------
+
         condition_met = check_stock(
             stock,
             float(bro_level)
@@ -274,6 +410,7 @@ def run_from_excel():
 
             # Excel row = dataframe index + 2
             # because row 1 contains headers.
+
             excel_row = index + 2
 
             rows_to_move.append(
@@ -287,10 +424,16 @@ def run_from_excel():
     # -----------------------------
     # MOVE MATCHING STOCKS
     # -----------------------------
+
     move_to_execution(
         rows_to_move
     )
 
 
+# -----------------------------
+# MAIN
+# -----------------------------
+
 if __name__ == "__main__":
+
     run_from_excel()
