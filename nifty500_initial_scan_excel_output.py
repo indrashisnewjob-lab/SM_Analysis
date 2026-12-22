@@ -1,6 +1,6 @@
 
 """
-Nifty 500 Initial + Lifetime High Breakout Scanner
+Nifty 500 Initial + Historical Red Candle Breakout Scanner
 
 STAGE 1:
 1. Daily Close > EMA 50
@@ -13,9 +13,11 @@ If EMA 200 is unavailable, only EMA 50 and EMA 100
 conditions are checked.
 
 STAGE 2:
-6. Find previous lifetime high (excluding latest candle).
-7. Previous lifetime high must be at least 7 calendar months old.
-8. Latest candle High must break previous lifetime high.
+6. Exclude the latest candle.
+7. Sort all historical candles by High (descending).
+8. Select the highest-High RED candle (Close < Open).
+9. Selected red candle must be at least 7 calendar months old.
+10. Latest candle High must break the selected red candle High.
 
 EXCEL RULES:
 1. Add new stocks to WeeklyBreakout.
@@ -64,7 +66,6 @@ VOLUME_EMA_MULTIPLIER = 2
 
 MIN_LIFETIME_HIGH_AGE_MONTHS = 7
 
-# Minimum history required for EMA 100 and other indicators.
 MINIMUM_CANDLES = 101
 
 
@@ -252,6 +253,59 @@ def calculate_rsi(
 
 
 # ==========================================
+# FIND HIGHEST-HIGH HISTORICAL RED CANDLE
+# ==========================================
+
+def find_lifetime_red_candle(
+    frame: pd.DataFrame,
+    latest_position: int
+) -> dict | None:
+
+    """
+    1. Exclude today's/latest candle.
+    2. Sort all historical candles by High, descending.
+    3. Find the first RED candle in that ranking.
+    4. Return its High as the BRO level.
+
+    A red candle means Close < Open.
+    """
+
+    # Completely exclude the latest candle.
+    historical_frame = frame.iloc[:latest_position].copy()
+
+    if historical_frame.empty:
+        return None
+
+    # Sort every historical candle by High,
+    # from highest to lowest.
+    sorted_candles = historical_frame.sort_values(
+        by="High",
+        ascending=False,
+        kind="stable"
+    )
+
+    # From the ranked candles, select red candles.
+    red_candles = sorted_candles[
+        sorted_candles["Close"] < sorted_candles["Open"]
+    ]
+
+    if red_candles.empty:
+        return None
+
+    # First red candle in descending High order.
+    bro_candle = red_candles.iloc[0]
+
+    bro_date = pd.Timestamp(red_candles.index[0])
+
+    return {
+        "BRO_LEVEL": float(bro_candle["High"]),
+        "BRO_DATE": bro_date,
+        "BRO_OPEN": float(bro_candle["Open"]),
+        "BRO_CLOSE": float(bro_candle["Close"])
+    }
+
+
+# ==========================================
 # EVALUATE STOCK
 # ==========================================
 
@@ -267,7 +321,6 @@ def evaluate_stock(
     EMA 50 and EMA 100 are mandatory.
     """
 
-    # Minimum history required for EMA 100.
     if len(frame) < MINIMUM_CANDLES:
         return None
 
@@ -291,8 +344,6 @@ def evaluate_stock(
         min_periods=100
     ).mean()
 
-    # EMA 200 will remain NaN until 200 candles
-    # are available.
     ema_200 = close.ewm(
         span=200,
         adjust=False,
@@ -353,29 +404,20 @@ def evaluate_stock(
         return None
 
     # --------------------------------------
-    # PREVIOUS LIFETIME HIGH
+    # FIND HISTORICAL RED CANDLE FOR BRO
     # --------------------------------------
 
-    # Exclude the latest candle.
-    historical_highs = high.iloc[:latest_position]
-
-    if historical_highs.empty:
-        return None
-
-    previous_lifetime_high = float(
-        historical_highs.max()
+    bro_info = find_lifetime_red_candle(
+        frame,
+        latest_position
     )
 
-    matching_dates = historical_highs[
-        historical_highs == previous_lifetime_high
-    ].index
-
-    if len(matching_dates) == 0:
+    if bro_info is None:
         return None
 
-    previous_high_date = pd.Timestamp(
-        matching_dates[-1]
-    )
+    previous_lifetime_high = bro_info["BRO_LEVEL"]
+
+    previous_high_date = bro_info["BRO_DATE"]
 
     # --------------------------------------
     # STAGE 1: EMA CONDITIONS
@@ -392,7 +434,6 @@ def evaluate_stock(
     ]
 
     # EMA 200 optional.
-    # If available, Close must be above EMA 200.
     if pd.notna(latest_ema_200):
 
         ema_conditions.append(
@@ -430,13 +471,13 @@ def evaluate_stock(
     print(
         f"STAGE 1 PASS | {ticker.removesuffix('.NS')} | "
         f"EMA 200: {ema_200_status} | "
-        f"Previous Lifetime High: "
+        f"Selected Red Candle High: "
         f"{previous_lifetime_high:.2f} | "
         f"Date: {previous_high_date.strftime('%Y-%m-%d')}"
     )
 
     # --------------------------------------
-    # STAGE 2: LIFETIME HIGH AGE
+    # STAGE 2: RED CANDLE AGE
     # --------------------------------------
 
     age_cutoff = latest_date - pd.DateOffset(
@@ -887,9 +928,9 @@ def main():
 
                     print(
                         f"PASS: {result['Symbol']} | "
-                        f"Previous ATH: "
+                        f"Selected Red Candle High: "
                         f"{result['Previous_Lifetime_High']:.2f} | "
-                        f"ATH Date: "
+                        f"Red Candle Date: "
                         f"{result['Previous_Lifetime_High_Date']} | "
                         f"Today's High: "
                         f"{result['Today_High']:.2f} | "
